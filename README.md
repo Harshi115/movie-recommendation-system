@@ -70,7 +70,9 @@ once per app instance, not on every search.
 ## Project structure
 
 ```
-app.py                  the whole app
+app.py                  Streamlit app
+recommendation.py       ranking helper
+tests/                  offline ranking regression tests
 data/movie_dict.pkl      movie_id + title + tags for ~4,800 movies
 legacy/                 an earlier MySQL-backed login/register flow,
                          kept for reference — not wired into app.py, since
@@ -78,6 +80,14 @@ legacy/                 an earlier MySQL-backed login/register flow,
                          passwords in plain text
 requirements.txt
 ```
+
+## Running tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The ranking tests do not require API keys or the movie dataset.
 
 ## Credits
 

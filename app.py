@@ -22,6 +22,8 @@ import streamlit as st
 from sklearn.feature_extraction.text import CountVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+from recommendation import rank_similar_indices
+
 st.set_page_config(page_title="Movie Recommender", page_icon="🎬", layout="wide")
 
 DATA_PATH = os.path.join(os.path.dirname(__file__), "data", "movie_dict.pkl")
@@ -149,8 +151,7 @@ def fetch_movie_details(movie_id: int, title: str) -> dict:
 def recommend(movies: pd.DataFrame, similarity, title: str, count: int) -> list[int]:
     """Row indices of the `count` movies most similar to `title`, excluding itself."""
     index = movies[movies["title"] == title].index[0]
-    scored = sorted(enumerate(similarity[index]), key=lambda x: x[1], reverse=True)
-    return [i for i, _ in scored[1 : count + 1]]
+    return rank_similar_indices(similarity[index], index, count)
 
 
 def render_movie_card(column, movies: pd.DataFrame, row_index: int):

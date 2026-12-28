@@ -1,96 +1,73 @@
-# 🎬 Movie Recommender
+# CineScope — Movie Recommendation System
 
-A content-based movie recommender over the TMDB 5000 movies dataset. Pick a
-movie you like, and it finds similar titles by comparing each movie's combined
-tags (overview, genres, keywords, cast and crew) with cosine similarity over a
-bag-of-words vectorization — no user ratings needed, so it works from the
-very first search.
+A movie discovery app built with Python, Streamlit and the TMDB 5000 movie metadata dataset. CineScope recommends films from story, genre, cast, keywords and crew tags without requiring a login or user-rating history.
+
+**Live app:** [Open CineScope](https://movie-recommendation-system-yrehjy4lkuawzedbt2icug.streamlit.app/)
 
 ## Features
 
-- **Search and recommend**: type any of the ~4,800 movies and get the most
-  similar titles, with posters and an overview.
-- **Surprise me**: a random pick plus its closest matches, for when you can't
-  decide what to search for.
-- **Favorites**: mark movies you like as you browse; they're listed in the
-  sidebar for the rest of your session.
-- **No setup required for posters**: they come from Wikipedia by default —
-  no account, no API key. Add a TMDB key (see below) for ratings and release
-  years too, and slightly more reliable artwork.
+- Choose one, two or three favorite titles from the 4,800-movie catalog.
+- Rank related movies using a sparse TF-IDF index and mean cosine similarity.
+- Filter by theme keywords and select how many matches to display.
+- See a transparent similarity score and the actual shared tag terms behind each match.
+- Discover random movie selections by theme, save movies to a session watchlist and mark them as watched.
+- Export recommendations or the watchlist as CSV.
+- Optional TMDB or Wikipedia artwork and details, with readable offline fallbacks.
+- Responsive Streamlit layout, dark cinema-inspired theme and no new required dependencies.
 
-## Running it locally
+## Quick start
 
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Open the URL Streamlit prints (usually `http://localhost:8501`).
+Open the local URL Streamlit prints. The catalog is included in the repo.
 
-### Posters and overviews
+### Optional movie metadata
 
-These work out of the box via Wikipedia — nothing to configure. Adding a
-free [TMDB](https://www.themoviedb.org/settings/api) key additionally
-brings in each movie's rating and release year, and TMDB's own artwork
-(preferred over Wikipedia's when both are available). Once you have a key,
-create `.streamlit/secrets.toml` (already gitignored) with:
+Set a TMDB API key in your environment or in the gitignored file `.streamlit/secrets.toml`:
 
 ```toml
 TMDB_API_KEY = "your-key-here"
 ```
 
-## Deploying
+Without a key, Wikipedia is queried only for matching film articles. Missing/unavailable artwork gets a local visual fallback. The sidebar can turn off online metadata entirely. Recommendations use the local catalog in every case. Networking is bounded and public metadata is cached; a failed metadata request does not prevent recommendations.
 
-This is a stock Streamlit app, so it deploys the same way most anywhere:
+## Recommendation model
 
-- **Streamlit Community Cloud**: connect this repo at
-  [share.streamlit.io](https://share.streamlit.io), set `app.py` as the entry
-  point, and add `TMDB_API_KEY` under the app's Secrets.
-- **Hugging Face Spaces**: create a Space with the Streamlit SDK, and push
-  this repo to it; add `TMDB_API_KEY` under the Space's Settings → Variables
-  and secrets.
-- **Docker / any host**: `requirements.txt` has everything needed —
-  `streamlit run app.py --server.port $PORT --server.address 0.0.0.0`.
+1. Load and deduplicate the original dataset: `movie_id`, `title`, and pre-stemmed combined metadata tags.
+2. Build a cached sparse, L2-normalized TF-IDF matrix using up to 15,000 unigram/bigram terms.
+3. Compute a mean seed profile for the selected movies. Dot products with normalized candidate rows yield mean cosine similarity to the seeds.
+4. Exclude all selected titles, filter candidates by optional theme keywords, and rank positive scores.
+5. Explain recommendations by the strongest shared weighted tag features.
 
-## How the recommendations work
-
-`data/movie_dict.pkl` carries three columns per movie: `movie_id`, `title`,
-and `tags` — a single pre-stemmed string combining the movie's overview,
-genres, keywords, top cast and director. At startup, `app.py`:
-
-1. Vectorizes `tags` with `CountVectorizer` (top 5,000 words, English stop
-   words removed).
-2. Computes a cosine-similarity matrix between every pair of movies.
-3. For a chosen movie, returns the N movies with the highest similarity
-   score (excluding the movie itself).
-
-Both steps are cached (`@st.cache_data` / `@st.cache_resource`), so they run
-once per app instance, not on every search.
+The theme filter matches metadata keywords rather than official genre classifications. A score measures content similarity, **not accuracy, probability of enjoyment, or a third-party rating**. Shared keyword explanations can contain stems from the original preprocessing.
 
 ## Project structure
 
 ```
-app.py                  Streamlit app
-recommendation.py       ranking helper
-tests/                  offline ranking regression tests
-data/movie_dict.pkl      movie_id + title + tags for ~4,800 movies
-legacy/                 an earlier MySQL-backed login/register flow,
-                         kept for reference — not wired into app.py, since
-                         it needs a locally-running MySQL server and stored
-                         passwords in plain text
+app.py                       Streamlit interface, metadata and watchlist
+recommendation.py            sparse content index and ranking
+data/movie_dict.pkl          original catalog with movie IDs, titles and tags
+tests/test_recommendation.py offline ranking and model regression tests
+.streamlit/config.toml       dark cinema theme
+legacy/                      prior login/register prototype (not active)
 requirements.txt
 ```
 
-## Running tests
+## Tests
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-The ranking tests do not require API keys or the movie dataset.
+Tests cover exclusion of seed titles, stable rankings, multi-title queries, eligibility filters, shared-tag explanations and edge cases. No API key or internet is needed for the tests.
+
+## Deployment and storage
+
+Run `app.py` on Streamlit Community Cloud or with `streamlit run app.py --server.address 0.0.0.0` on a Python host. The watchlist exists in Streamlit session state, not a database; export it before closing the session.
 
 ## Credits
 
-Dataset: [TMDB 5000 Movie Dataset](https://www.kaggle.com/datasets/tmdb/tmdb-movie-metadata)
-(Kaggle). Poster art and metadata: [The Movie Database (TMDB)](https://www.themoviedb.org/).
-This product uses the TMDB API but is not endorsed or certified by TMDB.
+Dataset: [TMDB 5000 Movie Dataset](https://www.kaggle.com/datasets/tmdb/tmdb-movie-metadata). Online movie metadata and artwork: [TMDB](https://www.themoviedb.org/) and [Wikipedia](https://en.wikipedia.org/). This product uses the TMDB API but is not endorsed or certified by TMDB.

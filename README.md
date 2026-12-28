@@ -51,8 +51,10 @@ The theme filter matches metadata keywords rather than official genre classifica
 ```
 app.py                       Streamlit interface, metadata and watchlist
 recommendation.py            sparse content index and ranking
+movie_metadata.py            optional TMDB and Wikipedia metadata adapters
 data/movie_dict.pkl          original catalog with movie IDs, titles and tags
 tests/test_recommendation.py offline ranking and model regression tests
+tests/test_movie_metadata.py mocked provider and poster fallback tests
 .streamlit/config.toml       dark cinema theme
 legacy/                      prior login/register prototype (not active)
 requirements.txt
@@ -64,7 +66,7 @@ requirements.txt
 python -m unittest discover -s tests -v
 ```
 
-Tests cover exclusion of seed titles, stable rankings, multi-title queries, eligibility filters, shared-tag explanations pairwise similarity, diverse ranking, watchlist import validation and edge cases. No API key or internet is needed for the tests.
+Tests cover exclusion of seed titles, stable rankings, multi-title queries, eligibility filters, shared-tag explanations pairwise similarity, diverse ranking, watchlist import validation and edge cases. The metadata tests simulate successful and failed network responses, qualified film titles, and fallback poster paths. No API key or internet is needed for the tests.
 
 ## Deployment and storage
 

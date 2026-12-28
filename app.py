@@ -48,6 +48,8 @@ h1,h2,h3{letter-spacing:-.035em}
 .movie-score{font-size:.77rem;color:#f8bf9e;background:#452b3d;display:inline-block;padding:5px 9px;border-radius:6px;margin-bottom:3px;font-weight:700}
 .movie-heading{font-size:1.05rem;line-height:1.35;font-weight:750;margin:.2rem 0;min-height:2.7em;color:#fff;overflow-wrap:anywhere}
 [data-testid="stButton"] button,[data-testid="stFormSubmitButton"] button{border-radius:9px;font-weight:650}
+button[data-testid="stBaseButton-primary"],button[data-testid="stBaseButton-primaryFormSubmit"],button[kind="primary"],button[kind="primaryFormSubmit"]{color:#241528!important}
+button[data-testid="stBaseButton-primary"] p,button[data-testid="stBaseButton-primaryFormSubmit"] p,button[kind="primary"] p,button[kind="primaryFormSubmit"] p{color:#241528!important;font-weight:750}
 div[data-testid="stRadio"] [role="radiogroup"]{gap:12px}
 [data-testid="stMetricValue"]{color:#f6b78c}
 @media(max-width:768px){.cine-hero{padding:24px 20px}.film-mark{display:none}.cine-hero h1{font-size:2.12rem}.block-container{padding-top:2rem}.movie-heading{min-height:0}}
@@ -113,7 +115,7 @@ def fetch_wikipedia(title: str) -> dict:
             params={
                 "action":"query","generator":"search","gsrsearch":f'intitle:"{title}" film',
                 "gsrlimit":4,"prop":"pageimages|extracts|info","piprop":"thumbnail",
-                "pithumbsize":500,"exintro":1,"explaintext":1,"exsentences":3,
+                "pithumbsize":500,"pilicense":"any","exintro":1,"explaintext":1,"exsentences":3,
                 "inprop":"url","format":"json","formatversion":2,
             },
             headers={"User-Agent":WIKI_AGENT},timeout=(3,5),
@@ -259,7 +261,7 @@ def main():
 
     api_key=get_api_key()
     st.markdown(f'''
-    <div class="cine-hero"><div><div class="cine-kicker">Content-based movie discovery</div>
+    <div class="cine-hero"><div><div class="cine-kicker">CineScope · Movie discovery</div>
     <h1>Find your next favorite film.</h1><p>Choose movies you love, discover similar stories, and build a watchlist that is yours.</p>
     <div class="cine-metrics"><span>{len(movies):,} movies</span><span>TF-IDF + cosine similarity</span><span>No account required</span></div></div>
     <div class="film-mark" aria-hidden="true"><span>▶</span></div></div>

@@ -8,12 +8,14 @@ import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from itertools import combinations
+from urllib.parse import quote, urlparse
 
 import pandas as pd
 import requests
 import streamlit as st
 
-from recommendation import THEMES, fit_content_index, recommend_matches, theme_matches
+from recommendation import (THEMES, fit_content_index, recommend_matches, theme_matches, compare_movies, parse_watchlist_rows)
 
 st.set_page_config(page_title="CineScope | Movie discovery", page_icon="🎬", layout="wide", initial_sidebar_state="collapsed")
 DATA_PATH = Path(__file__).parent / "data" / "movie_dict.pkl"
@@ -57,14 +59,18 @@ div[data-testid="stRadio"] [role="radiogroup"]{gap:12px}
 """
 
 
-def get_api_key() -> str:
-    """Environment first; absence of a secrets.toml file is normal."""
+def configured_api_key() -> str:
+    """Environment or Streamlit's secret store; never hard-code a credential."""
     if os.environ.get("TMDB_API_KEY"):
         return os.environ["TMDB_API_KEY"]
     try:
         return str(st.secrets.get("TMDB_API_KEY", ""))
     except Exception:
         return ""
+
+
+def get_api_key() -> str:
+    return configured_api_key() or str(st.session_state.get("tmdb_session_key","")).strip()
 
 
 @st.cache_data(show_spinner=False)
@@ -107,14 +113,44 @@ def normalize_title(title: str) -> str:
     return re.sub(r"[^\w]+","",title.casefold())
 
 
+def wiki_image(value) -> str | None:
+    """Accept only Wikimedia-hosted image URLs returned by the metadata API."""
+    if not isinstance(value,str):
+        return None
+    url=urlparse(value)
+    if url.scheme=="https" and url.hostname in {"upload.wikimedia.org","commons.wikimedia.org"}:
+        return value
+    return None
+
+
+def wiki_summary(article: str, title: str) -> dict:
+    """Second keyless artwork path: the exact film article's REST summary."""
+    try:
+        result=requests.get(
+            f"https://en.wikipedia.org/api/rest_v1/page/summary/{quote(article.replace(' ','_'),safe='')}",
+            headers={"User-Agent":WIKI_AGENT},timeout=(3,5),
+        )
+        result.raise_for_status()
+        data=result.json()
+        extract=data.get("extract","")
+        if normalize_title(data.get("title",""))!=normalize_title(title):
+            return {}
+        if data.get("type")=="disambiguation" or not re.search(r"\b(film|movie|cinema)\b",extract,flags=re.I):
+            return {}
+        poster=wiki_image(data.get("thumbnail",{}).get("source")) or wiki_image(data.get("originalimage",{}).get("source"))
+        return {"poster":poster,"overview":extract,"source":"Wikipedia","url":data.get("content_urls",{}).get("desktop",{}).get("page")}
+    except (requests.RequestException, ValueError, TypeError, KeyError):
+        return {}
+
+
 def fetch_wikipedia(title: str) -> dict:
-    """Use only matching film articles. Never substitute a similarly named movie."""
+    """Use matching film articles, trying both MediaWiki page images and REST summaries."""
     try:
         response = requests.get(
             "https://en.wikipedia.org/w/api.php",
             params={
                 "action":"query","generator":"search","gsrsearch":f'intitle:"{title}" film',
-                "gsrlimit":4,"prop":"pageimages|extracts|info","piprop":"thumbnail",
+                "gsrlimit":4,"prop":"pageimages|extracts|info","piprop":"thumbnail|original",
                 "pithumbsize":500,"pilicense":"any","exintro":1,"explaintext":1,"exsentences":3,
                 "inprop":"url","format":"json","formatversion":2,
             },
@@ -122,16 +158,24 @@ def fetch_wikipedia(title: str) -> dict:
         )
         response.raise_for_status()
         for item in response.json().get("query",{}).get("pages",[]):
-            if normalize_title(item.get("title","")) != normalize_title(title):
+            article=item.get("title","")
+            if normalize_title(article) != normalize_title(title):
                 continue
-            summary = item.get("extract","")
-            if not re.search(r"\b(film|movie|cinema)\b", summary, flags=re.I):
+            summary=item.get("extract","")
+            if not re.search(r"\b(film|movie|cinema)\b",summary,flags=re.I):
                 continue
-            return {"poster":item.get("thumbnail",{}).get("source"),"overview":summary,
-                    "source":"Wikipedia","url":item.get("fullurl")}
+            poster=wiki_image(item.get("thumbnail",{}).get("source")) or wiki_image(item.get("original",{}).get("source"))
+            details={"poster":poster,"overview":summary,"source":"Wikipedia","url":item.get("fullurl")}
+            if not poster:
+                extra=wiki_summary(article,title)
+                if extra.get("poster"):
+                    details["poster"]=extra["poster"]
+                if not details["overview"] and extra.get("overview"):
+                    details["overview"]=extra["overview"]
+            return details
     except (requests.RequestException, ValueError, TypeError, KeyError):
         pass
-    return {}
+    return wiki_summary(title,title)
 
 
 def fetch_details(movie_id: int, title: str, api_key: str) -> dict:
@@ -149,7 +193,7 @@ def fetch_details(movie_id: int, title: str, api_key: str) -> dict:
 
 
 @st.cache_data(ttl=12*3600,show_spinner=False)
-def fetch_batch(items: tuple[tuple[int,str],...], api_key: str):
+def fetch_batch(items: tuple[tuple[int,str],...], api_key: str, artwork_revision: int = 0):
     with ThreadPoolExecutor(max_workers=4) as pool:
         details = list(pool.map(lambda item:fetch_details(item[0],item[1],api_key),items))
     return {item[0]:info for item,info in zip(items,details)}
@@ -168,10 +212,34 @@ def toggle_watched(mid: int):
         st.session_state.watchlist[mid] = not st.session_state.watchlist[mid]
 
 
+def remember_query(seeds, count, theme, style, exclude):
+    if not seeds:
+        return
+    entry=(tuple(seeds),count,theme,style,exclude)
+    history=st.session_state.setdefault("recent_queries",[])
+    st.session_state.recent_queries=[entry]+[item for item in history if item!=entry][:5]
+
+
+def restore_query(entry):
+    seeds,count,theme,style,exclude=entry
+    st.session_state.picked=list(seeds)
+    st.session_state.num_results=count
+    st.session_state.rec_theme=theme
+    st.session_state.rec_style=style
+    st.session_state.hide_saved=exclude
+    st.session_state.query=(seeds,count,theme)
+    st.session_state.query_options=(style,exclude)
+    st.session_state.view="Find similar"
+
+
 def use_as_seed(mid: int):
     st.session_state.picked = [mid]
     st.session_state.query = ((mid,),st.session_state.num_results,"Any theme")
     st.session_state.rec_theme = "Any theme"
+    style,exclude=st.session_state.get("query_options",("Closest matches",False))
+    st.session_state.rec_style=style
+    st.session_state.hide_saved=exclude
+    remember_query((mid,),st.session_state.num_results,"Any theme",style,exclude)
     st.session_state.view = "Find similar"
 
 
@@ -181,7 +249,7 @@ def movie_art(movie_id: int, title: str, details: dict):
     else:
         palette=[("#442c67","#a25377"),("#143b4a","#367c8b"),("#412b50","#b46d4d"),("#292f58","#7556a8")]
         start,end=palette[movie_id%len(palette)]
-        st.markdown(f'<div class="poster-fallback" style="--start:{start};--end:{end}"><small>Artwork unavailable</small><strong>{html.escape(title)}</strong></div>',unsafe_allow_html=True)
+        st.markdown(f'<div class="poster-fallback" style="--start:{start};--end:{end}"><small>Poster not returned</small><strong>{html.escape(title)}</strong></div>',unsafe_allow_html=True)
 
 
 def render_card(row, details: dict, prefix: str, match=None, watch_page=False):
@@ -222,7 +290,7 @@ def render_grid(movies,indices,api_key,prefix,matches=None,watch_page=False):
         st.info("No movies match this selection. Try a different theme or title.")
         return
     items=tuple((int(movies.iloc[i].movie_id),str(movies.iloc[i].title)) for i in indices)
-    details=fetch_batch(items,api_key) if st.session_state.online else {}
+    details=fetch_batch(items,api_key,st.session_state.get('artwork_revision',0)) if st.session_state.online else {}
     for start in range(0,len(indices),4):
         columns=st.columns(4)
         for offset,i in enumerate(indices[start:start+4]):
@@ -252,12 +320,19 @@ def main():
     default_ids=tuple(int(mid) for mid,title in titles.items() if title in {"Inception","Interstellar"}) or (int(movies.iloc[0].movie_id),)
     st.session_state.setdefault("query",(default_ids[:2],8,"Any theme"))
     current_seeds,current_count,current_theme=st.session_state.query
+    st.session_state.setdefault("query_options",("Closest matches",False))
+    current_style,current_exclude=st.session_state.query_options
     for key,value in {
         "view":"Find similar","picked":list(current_seeds),
         "num_results":current_count,"rec_theme":current_theme,"watchlist":{},"discover_theme":"Any theme",
-        "discover_ids":[],"online":True,
+        "discover_ids":[],"online":True,"rec_style":current_style,"hide_saved":current_exclude,
+        "recent_queries":[],"compare_ids":list(current_seeds[:3]),"artwork_revision":0,"discover_hide_saved":False,
     }.items():
         st.session_state.setdefault(key,value)
+
+    # Preserve form and view-specific controls across navigation and reruns.
+    for key in ("picked","num_results","rec_theme","rec_style","hide_saved","compare_ids","discover_theme","discover_hide_saved"):
+        st.session_state[key] = st.session_state[key]
 
     api_key=get_api_key()
     st.markdown(f'''
@@ -266,11 +341,19 @@ def main():
     <div class="cine-metrics"><span>{len(movies):,} movies</span><span>TF-IDF + cosine similarity</span><span>No account required</span></div></div>
     <div class="film-mark" aria-hidden="true"><span>▶</span></div></div>
     ''',unsafe_allow_html=True)
-    st.radio("Navigate CineScope",["Find similar","Discover","Watchlist"],horizontal=True,key="view",label_visibility="collapsed")
+    st.radio("Navigate CineScope",["Find similar","Discover","Compare","Watchlist"],horizontal=True,key="view",label_visibility="collapsed")
     with st.sidebar:
         st.header("CineScope")
         st.toggle("Load online artwork & details",key="online",help="Turn off external metadata requests for a faster, fully local recommendation experience.")
-        st.caption("TMDB metadata enabled." if api_key else "Wikipedia metadata when available. A TMDB API key is optional.")
+        if not configured_api_key():
+            with st.expander("Movie poster settings"):
+                st.caption("TMDB supplies reliable posters, ratings and genres. Without a key, CineScope looks up Wikipedia film artwork.")
+                st.text_input("TMDB API key (optional)",type="password",key="tmdb_session_key",help="This key is used only during your current Streamlit session.")
+                st.markdown("[Get a TMDB API key](https://www.themoviedb.org/settings/api)")
+        api_key=get_api_key()
+        st.caption("TMDB metadata enabled." if api_key else "Keyless Wikipedia artwork when available.")
+        if st.button("Retry artwork lookup",use_container_width=True):
+            st.session_state.artwork_revision += 1
         st.metric("Watchlist",len(st.session_state.watchlist))
         st.markdown("[Project source](https://github.com/Harshi115/movie-recommendation-system)")
     view=st.session_state.view
@@ -284,21 +367,32 @@ def main():
                 theme=st.selectbox("Theme preference",list(THEMES),key="rec_theme",help="Matches the original stemmed dataset keywords, not verified genres.")
             with c3:
                 number=st.slider("Number of matches",4,12,step=4,key="num_results")
+            choice1,choice2=st.columns([2,1])
+            with choice1:
+                style=st.radio("Recommendation style",["Closest matches","Balanced discovery"],key="rec_style",horizontal=True,help="Balanced discovery reduces near-duplicate matches while retaining relevance.")
+            with choice2:
+                exclude=st.checkbox("Exclude saved movies",key="hide_saved")
             submit=st.form_submit_button("Find my matches",type="primary",use_container_width=True)
         if submit:
-            if picked:st.session_state.query=(tuple(int(mid) for mid in picked),number,theme)
-            else:
-                st.session_state.query=((),number,theme)
+            st.session_state.query=(tuple(int(mid) for mid in picked),number,theme)
+            st.session_state.query_options=(style,exclude)
+            remember_query(tuple(int(mid) for mid in picked),number,theme,style,exclude)
         seeds,number,theme=st.session_state.query
+        style,exclude=st.session_state.query_options
+        if st.session_state.recent_queries:
+            with st.expander("Recent searches"):
+                for i,entry in enumerate(st.session_state.recent_queries):
+                    rseeds,rcount,rtheme,rstyle,rexclude=entry
+                    st.button(" · ".join(title_for(mid) for mid in rseeds)+f" — {rtheme}",key=f"recent-{i}",on_click=restore_query,args=(entry,),use_container_width=True)
         if not seeds:
             st.info("Choose at least one movie to discover matches.")
         else:
             with st.spinner("Finding movies with similar stories…"):
                 matrix,features=load_index(tuple(movies.tags))
-                eligible=[theme_matches(tags,theme) for tags in movies.tags] if theme!="Any theme" else None
-                matches=recommend_matches(matrix,features,[id_to_index[mid] for mid in seeds if mid in id_to_index],number,eligible)
+                eligible=[theme_matches(str(row.tags),theme) and (not exclude or int(row.movie_id) not in st.session_state.watchlist) for row in movies.itertuples()]
+                matches=recommend_matches(matrix,features,[id_to_index[mid] for mid in seeds if mid in id_to_index],number,eligible,diversity=0.30 if style=="Balanced discovery" else 0.0)
             st.subheader("Your recommendations")
-            st.caption("Based on "+", ".join(title_for(mid) for mid in seeds)+(f" · {theme}" if theme!="Any theme" else "")+" · ranked by mean cosine similarity")
+            st.caption("Based on "+", ".join(title_for(mid) for mid in seeds)+(f" · {theme}" if theme!="Any theme" else "")+(" · diversity-ranked" if style=="Balanced discovery" else " · ranked by mean cosine similarity"))
             render_grid(movies,[m.index for m in matches],api_key,"rec",matches)
             if matches:
                 export=pd.DataFrame([{"Title":movies.iloc[m.index].title,"Cosine similarity":round(m.score,4),"Shared tags":", ".join(m.shared_terms)} for m in matches])
@@ -307,16 +401,53 @@ def main():
         st.subheader("Discover something unexpected")
         st.write("Explore a theme or let chance pick a title from the local movie catalog.")
         selected=st.selectbox("Theme keywords",list(THEMES),key="discover_theme")
-        if st.button("Surprise me",type="primary",use_container_width=True) or not st.session_state.discover_ids:
-            pool=[int(row.movie_id) for row in movies.itertuples() if theme_matches(row.tags,selected)]
+        hide_saved=st.checkbox("Skip saved movies",key="discover_hide_saved")
+        if st.button("Surprise me",type="primary",use_container_width=True) or not st.session_state.discover_ids or st.session_state.get("discover_active_theme") != selected or st.session_state.get("discover_active_hide_saved") != hide_saved:
+            pool=[int(row.movie_id) for row in movies.itertuples() if theme_matches(row.tags,selected) and (not hide_saved or int(row.movie_id) not in st.session_state.watchlist)]
             st.session_state.discover_ids=random.sample(pool,min(len(pool),8))
             st.session_state.discover_active_theme=selected
+            st.session_state.discover_active_hide_saved=hide_saved
         st.caption(f"Discovery picks · {st.session_state.get('discover_active_theme','Any theme')}")
         render_grid(movies,[id_to_index[mid] for mid in st.session_state.discover_ids if mid in id_to_index],api_key,"discover")
+    elif view=="Compare":
+        st.subheader("Compare movies side by side")
+        st.write("Choose two or three films to compare their metadata and content similarity.")
+        compare_ids=st.multiselect("Movies to compare",options,format_func=title_for,max_selections=3,key="compare_ids")
+        if len(compare_ids)<2:
+            st.info("Select at least two movies to compare.")
+        else:
+            matrix,features=load_index(tuple(movies.tags))
+            items=tuple((int(mid),str(titles[mid])) for mid in compare_ids)
+            details=fetch_batch(items,api_key,st.session_state.artwork_revision) if st.session_state.online else {}
+            for col,mid in zip(st.columns(len(compare_ids)),compare_ids):
+                with col:
+                    render_card(movies.iloc[id_to_index[mid]],details.get(int(mid),{}),"compare")
+            st.subheader("Content similarity")
+            pairs=[]
+            for first,second in combinations(compare_ids,2):
+                match=compare_movies(matrix,features,id_to_index[first],id_to_index[second])
+                pairs.append({"Film A":title_for(first),"Film B":title_for(second),"Cosine similarity":f"{match.score*100:.1f}%","Shared tags":", ".join(match.shared_terms) or "No overlapping terms"})
+            st.table(pd.DataFrame(pairs))
+            st.caption("These are direct content-tag comparisons, not review ratings or predicted enjoyment.")
     else:
         st.subheader("Your watchlist")
         watchlist=st.session_state.watchlist
-        st.caption("Saved during this browser session. Export your list to keep a copy.")
+        st.caption("Saved during this browser session. Export your list and import it in a future session.")
+        with st.expander("Restore a saved watchlist"):
+            imported=st.file_uploader("Upload a CineScope watchlist CSV",type=["csv"],key="watchlist_import")
+            if st.button("Import watchlist",disabled=imported is None):
+                try:
+                    if imported.size>512000:
+                        raise ValueError("File must be under 500 KB.")
+                    imported.seek(0)
+                    frame=pd.read_csv(imported,dtype=str,keep_default_na=False)
+                    if not {"Title","TMDB","TMDB ID"}.intersection(frame.columns):
+                        raise ValueError("Use a CineScope CSV containing movie IDs or titles.")
+                    restored,skipped=parse_watchlist_rows(frame.to_dict("records"),set(titles),titles)
+                    watchlist.update(restored)
+                    st.success(f"Imported {len(restored)} movies. Skipped {skipped} unknown or ambiguous entries.")
+                except (ValueError,pd.errors.ParserError,UnicodeDecodeError,OSError) as exc:
+                    st.error("Cannot import this watchlist. Use an exported CineScope CSV.")
         c1,c2,c3=st.columns(3)
         c1.metric("Saved",len(watchlist));c2.metric("To watch",sum(not watched for watched in watchlist.values()));c3.metric("Watched",sum(watchlist.values()))
         selection=st.radio("Show",["All","To watch","Watched"],horizontal=True)
@@ -325,7 +456,7 @@ def main():
             st.info("Add a movie to your watchlist from the recommendations or discovery page.")
         else:
             render_grid(movies,[id_to_index[mid] for mid in ids if mid in id_to_index],api_key,"watch",watch_page=True)
-            export=pd.DataFrame([{"Title":title_for(mid),"Status":"Watched" if watched else "To watch","TMDB":f"https://www.themoviedb.org/movie/{mid}"} for mid,watched in watchlist.items()])
+            export=pd.DataFrame([{"Title":title_for(mid),"TMDB ID":mid,"Status":"Watched" if watched else "To watch","TMDB":f"https://www.themoviedb.org/movie/{mid}"} for mid,watched in watchlist.items()])
             st.download_button("Export watchlist (CSV)",export.to_csv(index=False),"cinescope-watchlist.csv","text/csv")
     st.divider()
     st.caption("Movie metadata: TMDB and Wikipedia when available. Original TMDB 5000 dataset via Kaggle. This product uses the TMDB API but is not endorsed or certified by TMDB.")

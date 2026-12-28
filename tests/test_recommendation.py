@@ -69,3 +69,39 @@ class ContentMatchingTests(unittest.TestCase):
         self.assertTrue(theme_matches("action adventur space", "Action & adventure"))
         self.assertFalse(theme_matches("inaction pie", "Action & adventure"))
         self.assertTrue(theme_matches("any text", "Any theme"))
+
+
+from recommendation import compare_movies, parse_watchlist_rows
+
+
+class DiscoveryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.matrix, cls.features = fit_content_index([
+            "space alien planet adventure", "space alien planet rescue",
+            "romance wedding love", "space future robot", "alien robot planet"
+        ])
+
+    def test_comparison_is_symmetric(self):
+        a = compare_movies(self.matrix,self.features,0,1)
+        b = compare_movies(self.matrix,self.features,1,0)
+        self.assertAlmostEqual(a.score,b.score)
+        self.assertGreater(a.score,compare_movies(self.matrix,self.features,0,2).score)
+        self.assertAlmostEqual(compare_movies(self.matrix,self.features,0,0).score,1.0)
+        self.assertIn("alien"," ".join(a.shared_terms))
+
+    def test_diversity_keeps_original_scores_and_eligibility(self):
+        ranked = recommend_matches(self.matrix,self.features,[0],5)
+        diverse = recommend_matches(self.matrix,self.features,[0],5,diversity=.3)
+        self.assertEqual({m.index:m.score for m in ranked},{m.index:m.score for m in diverse})
+        self.assertNotIn(0,[m.index for m in diverse])
+        self.assertEqual(recommend_matches(self.matrix,self.features,[0],5,[False]*5,diversity=.3),[])
+
+    def test_import_supports_ids_links_and_unique_titles(self):
+        titles = {11:"Space",12:"Ocean",13:"Remake",14:"Remake"}
+        rows = [{"TMDB ID":"11","Status":"Watched"},
+                {"TMDB":"https://www.themoviedb.org/movie/12","Status":"To watch"},
+                {"Title":"remake"},{"TMDB ID":"999"},{"Title":"ocean","Status":"Watched"}]
+        result, skipped = parse_watchlist_rows(rows,set(titles),titles)
+        self.assertEqual(result,{11:True,12:True})
+        self.assertEqual(skipped,2)

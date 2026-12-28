@@ -8,10 +8,12 @@ A movie discovery app built with Python, Streamlit and the TMDB 5000 movie metad
 
 - Choose one, two or three favorite titles from the 4,800-movie catalog.
 - Rank related movies using a sparse TF-IDF index and mean cosine similarity.
-- Filter by theme keywords and select how many matches to display.
+- Filter by theme keywords, hide movies already saved, and choose the number of matches.
+- Choose closest matches or balanced discovery, which reranks candidates to reduce repetition while preserving their real cosine scores.
+- Revisit your last six searches and compare two or three movies side by side with pairwise similarities and shared tags.
 - See a transparent similarity score and the actual shared tag terms behind each match.
 - Discover random movie selections by theme, save movies to a session watchlist and mark them as watched.
-- Export recommendations or the watchlist as CSV.
+- Export recommendations as CSV; export and reimport a watchlist with watched status using catalog IDs.
 - Optional TMDB or Wikipedia artwork and details, with readable offline fallbacks.
 - Responsive Streamlit layout, dark cinema-inspired theme and no new required dependencies.
 
@@ -32,14 +34,14 @@ Set a TMDB API key in your environment or in the gitignored file `.streamlit/sec
 TMDB_API_KEY = "your-key-here"
 ```
 
-Without a key, Wikipedia is queried only for matching film articles. Missing/unavailable artwork gets a local visual fallback. The sidebar can turn off online metadata entirely. Recommendations use the local catalog in every case. Networking is bounded and public metadata is cached; a failed metadata request does not prevent recommendations.
+Alternatively, expand Movie poster settings in the sidebar and enter a key for the current browser session. Never commit or share a real key. Without a key, the app looks for matching Wikipedia film articles using both MediaWiki page images (including non-free article thumbnails) and the article summary image endpoint. Artwork availability varies by film and provider. Missing artwork gets a clearly labelled local visual fallback. Use Retry artwork lookup in the sidebar after changing provider settings. The sidebar can turn off online metadata entirely. Recommendations use the local catalog in every case. Networking is bounded and public metadata is cached; a failed metadata request does not prevent recommendations.
 
 ## Recommendation model
 
 1. Load and deduplicate the original dataset: `movie_id`, `title`, and pre-stemmed combined metadata tags.
 2. Build a cached sparse, L2-normalized TF-IDF matrix using up to 15,000 unigram/bigram terms.
 3. Compute a mean seed profile for the selected movies. Dot products with normalized candidate rows yield mean cosine similarity to the seeds.
-4. Exclude all selected titles, filter candidates by optional theme keywords, and rank positive scores.
+4. Exclude all selected titles, filter candidates by optional theme keywords, and rank positive scores. Balanced discovery optionally reranks a candidate pool by relevance and similarity to already selected results.
 5. Explain recommendations by the strongest shared weighted tag features.
 
 The theme filter matches metadata keywords rather than official genre classifications. A score measures content similarity, **not accuracy, probability of enjoyment, or a third-party rating**. Shared keyword explanations can contain stems from the original preprocessing.
@@ -62,11 +64,11 @@ requirements.txt
 python -m unittest discover -s tests -v
 ```
 
-Tests cover exclusion of seed titles, stable rankings, multi-title queries, eligibility filters, shared-tag explanations and edge cases. No API key or internet is needed for the tests.
+Tests cover exclusion of seed titles, stable rankings, multi-title queries, eligibility filters, shared-tag explanations pairwise similarity, diverse ranking, watchlist import validation and edge cases. No API key or internet is needed for the tests.
 
 ## Deployment and storage
 
-Run `app.py` on Streamlit Community Cloud or with `streamlit run app.py --server.address 0.0.0.0` on a Python host. The watchlist exists in Streamlit session state, not a database; export it before closing the session.
+Run `app.py` on Streamlit Community Cloud or with `streamlit run app.py --server.address 0.0.0.0` on a Python host. The watchlist exists in Streamlit session state, not a database; export it before closing the session and import it on the Watchlist page later.
 
 ## Credits
 

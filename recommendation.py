@@ -62,7 +62,7 @@ def fit_content_index(tags: Sequence[str]):
 
 def recommend_matches(matrix, features, seed_indices: Sequence[int], count: int = 8,
                       eligible: Sequence[bool] | None = None,
-                      minimum_score: float = 0.0) -> list[MovieMatch]:
+                      minimum_score: float = 0.0, diversity: float = 0.0) -> list[MovieMatch]:
     """Rank by mean cosine similarity to 1+ seed movies; exclude every seed.
 
     TF-IDF rows are L2-normalized. A sparse mean preference vector therefore
@@ -89,8 +89,27 @@ def recommend_matches(matrix, features, seed_indices: Sequence[int], count: int 
         and (eligible is None or eligible[i])
     ]
     candidates.sort(key=lambda i: (-float(scores[i]), i))
+    # Optional diversity reranking: balance relevance with avoiding near-duplicate
+    # results. Scores shown to the user remain the original cosine similarities.
+    selected = candidates[:count]
+    if diversity and candidates:
+        weight = float(np.clip(diversity, 0.0, 1.0))
+        pool = np.asarray(candidates[:max(150, count)],dtype=int)
+        relevance = scores[pool] / max(float(scores[pool[0]]), 1e-9)
+        max_overlap = np.zeros(len(pool),dtype=float)
+        available = np.ones(len(pool),dtype=bool)
+        selected = []
+        for _ in range(min(count,len(pool))):
+            priority = (1-weight)*relevance - weight*max_overlap
+            priority[~available] = -np.inf
+            pos = int(np.argmax(priority))
+            chosen = int(pool[pos])
+            selected.append(chosen)
+            available[pos] = False
+            overlap = (matrix[pool] @ matrix[chosen].T).toarray().ravel()
+            max_overlap = np.maximum(max_overlap,overlap)
     results = []
-    for i in candidates[:count]:
+    for i in selected:
         row = matrix.getrow(i)
         weights = row.data * profile[row.indices]
         ranked = sorted(
@@ -105,3 +124,39 @@ def recommend_matches(matrix, features, seed_indices: Sequence[int], count: int 
                 break
         results.append(MovieMatch(i, float(np.clip(scores[i], 0.0, 1.0)), tuple(terms)))
     return results
+
+
+def compare_movies(matrix, features, first: int, second: int) -> MovieMatch:
+    """Compute a direct pairwise cosine score and highest-weight shared tags."""
+    if first < 0 or second < 0 or first >= matrix.shape[0] or second >= matrix.shape[0]:
+        raise IndexError("Movie index does not exist")
+    a,b = matrix.getrow(first),matrix.getrow(second)
+    overlap = a.multiply(b).tocsr()
+    order = sorted(zip(overlap.indices,overlap.data),key=lambda pair:(-float(pair[1]),str(features[pair[0]])))
+    terms = tuple(str(features[j]) for j,w in order[:6] if w > 0)
+    return MovieMatch(second,float(np.clip(overlap.sum(),0.0,1.0)),terms)
+
+
+def parse_watchlist_rows(rows, known_ids: set[int], titles_by_id: dict[int,str]):
+    """Validate imported CSV rows and return local catalog IDs with watched flags."""
+    from collections import defaultdict
+    ids_by_title = defaultdict(list)
+    for mid,title in titles_by_id.items():
+        ids_by_title[str(title).casefold().strip()].append(mid)
+    result = {}
+    skipped = 0
+    for row in rows:
+        title = str(row.get("Title","")).strip()
+        raw = str(row.get("TMDB ID","")).strip()
+        match = re.fullmatch(r"(?:https://www\.themoviedb\.org/movie/)?(\d+)(?:\.0)?",raw)
+        if not match:
+            match = re.fullmatch(r"https://www\.themoviedb\.org/movie/(\d+)/?",str(row.get("TMDB","")).strip())
+        mid = int(match.group(1)) if match else None
+        if mid is None:
+            found = ids_by_title.get(title.casefold(),[])
+            mid = found[0] if len(found)==1 else None
+        if mid not in known_ids:
+            skipped += 1
+            continue
+        result[mid] = str(row.get("Status","")).strip().casefold()=="watched"
+    return result,skipped

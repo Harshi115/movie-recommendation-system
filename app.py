@@ -246,7 +246,6 @@ def main():
         if st.button("Retry artwork lookup",use_container_width=True):
             st.session_state.artwork_revision += 1
         st.metric("Watchlist",len(st.session_state.watchlist))
-        st.markdown("[Project source](https://github.com/Harshi115/movie-recommendation-system)")
     view=st.session_state.view
     if view=="Find similar":
         st.subheader("What's your taste?")
